@@ -17,21 +17,22 @@
 #include <stdio.h>
 #include <libretro.h>
 #include "base/main.h"
+#include "common/str-array.h"
 #include "backends/platform/libretro/include/libretro-core.h"
 #include "backends/platform/libretro/include/libretro-gl-context-handoff.h"
 #include "backends/platform/libretro/include/libretro-threads.h"
 
-extern char cmd_params[20][200];
-extern char cmd_params_num;
+extern Common::StringArray cmd_params;
 
 static int scummvm_res = -1;
 
 static int retro_run_emulator(void) {
-	static const char *argv[20] = {0};
-	for (int i = 0; i < cmd_params_num; i++)
-		argv[i] = cmd_params[i];
+	Common::Array<const char *> argv;
+	for (const Common::String &param : cmd_params)
+		argv.push_back(param.c_str());
+	argv.push_back(nullptr);
 
-	return scummvm_main(cmd_params_num, argv);
+	return scummvm_main(cmd_params.size(), argv.data());
 }
 
 int retro_get_scummvm_res() {

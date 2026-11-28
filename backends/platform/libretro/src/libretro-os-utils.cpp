@@ -134,35 +134,51 @@ bool OSystem_libretro::openUrl(const Common::String &url) {
 #endif
 }
 
-int OSystem_libretro::testGame(const char *filedata, bool autodetect) {
-	Common::String game_id;
-	Common::String engine_id;
-	Common::String data = filedata;
+int OSystem_libretro::testGame(const Common::String &target, Common::FSNode &directory, bool searchContainingDirectories) {
 	int res = TEST_GAME_KO_NOT_FOUND;
 
 	PluginManager::instance().init();
 	PluginManager::instance().loadAllPlugins();
 	PluginManager::instance().loadDetectionPlugin();
 
-	if (autodetect) {
-		Common::FSNode dir = Common::FSNode(Common::Path(data));
-		Common::FSList files;
-		dir.getChildren(files, Common::FSNode::kListAll);
+	if (target.empty()) {
+		const uint maxDepth = searchContainingDirectories ? 16 : 0;
+		for (uint depth = 0; depth <= maxDepth; ++depth) {
+			Common::FSList files;
+			if (!directory.getChildren(files, Common::FSNode::kListAll))
+				break;
 
-		DetectionResults detectionResults = EngineMan.detectGames(files);
-		if (!detectionResults.listRecognizedGames().empty()) {
-			res = TEST_GAME_OK_ID_AUTODETECTED;
+			DetectionResults detectionResults = EngineMan.detectGames(files);
+			if (detectionResults.foundUnknownGames())
+				logMessage(LogMessageType::kWarning, detectionResults.generateUnknownGameReport(false, 80).encode().c_str());
+			if (!detectionResults.listRecognizedGames().empty()) {
+				res = TEST_GAME_OK_ID_AUTODETECTED;
+				break;
+			}
+			if (depth == maxDepth)
+				break;
+
+			// Look inside a single containing directory if nothing matched here.
+			Common::FSList directories;
+			if (!directory.getChildren(directories, Common::FSNode::kListDirectoriesOnly, false))
+				break;
+			for (auto it = directories.begin(); it != directories.end();) {
+				if (it->getName() == "__MACOSX")
+					it = directories.erase(it);
+				else
+					++it;
+			}
+			if (directories.size() != 1)
+				break;
+			directory = directories.front();
 		}
-		if (detectionResults.foundUnknownGames())
-			logMessage(LogMessageType::kWarning, detectionResults.generateUnknownGameReport(false, 80).encode().c_str());
-
 	} else {
-
 		ConfMan.loadDefaultConfigFile(getDefaultConfigFileName().toString().c_str());
-		if (ConfMan.hasGameDomain(data)) {
+		if (ConfMan.hasGameDomain(target)) {
 			res = TEST_GAME_OK_TARGET_FOUND;
 		} else {
-			parseGameName(data, engine_id, game_id);
+			Common::String engine_id, game_id;
+			parseGameName(target, engine_id, game_id);
 
 			QualifiedGameList games = EngineMan.findGamesMatching(engine_id, game_id);
 			if (games.size() == 1) {
@@ -287,7 +303,7 @@ static const char *const helpTabs[] = {
 	    "## Libretro playlists for ScummVM core\n"
 	    "Playlists used in Libretro frontends (e.g. Retroarch) are plain text lists used to directly launch a game with a specific core from the user interface. Those lists are structured to pass to the core the path of a specific content file to be loaded (e.g. ROM).\n"
 	    "\n"
-	    "ScummVM core can accept as content the playlist-provided path to any of the files inside a valid game folder, the detection system will try to autodetect the game from the content file parent folder and run the game with default ScummVM options.\n"
+	    "The core accepts the path of a game directory or a hook file. When given a directory, it detects the game from the files in that directory.\n"
 	    "\n"
 	    "The core also supports dedicated per game **hook** plain text files with **.scummvm** or **.svm** extension, which behave identically. Empty files or whitespace-only first lines trigger game detection in the hook file's parent folder. Otherwise, the first line specifies one of the following ScummVM identifiers:\n"
 	    "\n"

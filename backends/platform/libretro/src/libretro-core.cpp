@@ -21,6 +21,7 @@
 #include "base/main.h"
 #include "common/scummsys.h"
 #include "common/str.h"
+#include "common/str-array.h"
 #include "common/fs.h"
 #include "common/error.h"
 #include "streams/file_stream.h"
@@ -42,7 +43,6 @@
 
 #include <features/features_cpu.h> // cpu_features_get_time_usec()
 #include <retro_atomic.h>
-#include <retro_miscellaneous.h> // PATH_MAX_LENGTH
 
 /**
  * Include base/internal_version.h to allow access to SCUMMVM_VERSION.
@@ -66,12 +66,8 @@
 #include "backends/platform/libretro/include/libretro-timer.h"
 #endif
 
-static struct retro_game_info game_buf;
-static struct retro_game_info *game_buf_ptr;
-/* retro_game_info::path is a frontend-owned pointer; retro_reset() reuses
- * game_buf_ptr to relaunch, so it must not depend on that pointer staying
- * valid after the initial retro_load_game() call. Own a stable copy instead. */
-static char game_buf_path[PATH_MAX_LENGTH];
+// Keep a copy of the frontend's content path for retro_reset().
+static Common::String game_path;
 
 retro_log_printf_t retro_log_cb = NULL;
 retro_input_state_t retro_input_cb = NULL;
@@ -95,8 +91,7 @@ static float gamepad_acceleration_time = 0.2f;
 static int mouse_fine_control_speed_reduction = 4;
 static int pointer_device = RETRO_DEVICE_JOYPAD; // default pointer/mouse device
 
-char cmd_params[20][200];
-char cmd_params_num;
+Common::StringArray cmd_params;
 
 static uint8 video_hw_mode = 0;
 
@@ -769,73 +764,8 @@ uint16 retro_setting_get_audio_samples_buffer_size(void) {
 	return allowed[ARRAYSIZE(allowed) - 1];
 }
 
-void init_command_params(void) {
-	memset(cmd_params, 0, sizeof(cmd_params));
-	cmd_params_num = 1;
-	strcpy(cmd_params[0], "scummvm\0");
-}
-
 int retro_get_input_device(void) {
 	return retro_input_device;
-}
-
-/* Bounds-checked append to cmd_params: silently drops parameters past the
- * fixed-size array capacity/width instead of overflowing them. */
-static bool append_command_param(const char *param) {
-	if (cmd_params_num >= ARRAYSIZE(cmd_params)) {
-		if (retro_log_cb)
-			retro_log_cb(RETRO_LOG_ERROR, "[scummvm] Too many command line parameters, ignoring '%s'.\n", param);
-		return false;
-	}
-
-	size_t param_len = strlen(param);
-
-	if (param_len >= sizeof(cmd_params[cmd_params_num])) {
-		if (retro_log_cb)
-			retro_log_cb(RETRO_LOG_ERROR, "[scummvm] Command line parameter too long, ignoring '%s'.\n", param);
-		return false;
-	}
-
-	memcpy(cmd_params[cmd_params_num], param, param_len + 1);
-	cmd_params_num++;
-	return true;
-}
-
-void parse_command_params(char *cmdline) {
-	int j = 0;
-	int cmdlen = strlen(cmdline);
-	bool quotes = false;
-
-	if (!cmdlen) return;
-
-	/* Append a new line to the end of the command to signify it's finished. */
-	cmdline[cmdlen] = '\n';
-	cmdline[++cmdlen] = '\0';
-
-	/* parse command line into array of arguments */
-	for (int i = 0; i < cmdlen; i++) {
-		switch (cmdline[i]) {
-		case '\"':
-			if (quotes) {
-				cmdline[i] = '\0';
-				append_command_param(cmdline + j);
-				quotes = false;
-			} else
-				quotes = true;
-			j = i + 1;
-			break;
-		case ' ':
-		case '\n':
-			if (!quotes) {
-				if (i != j && !quotes) {
-					cmdline[i] = '\0';
-					append_command_param(cmdline + j);
-				}
-				j = i + 1;
-			}
-			break;
-		}
-	}
 }
 
 static void exit_to_frontend(void) {
@@ -955,9 +885,9 @@ void retro_get_system_info(struct retro_system_info *info) {
 #define __GIT_VERSION ""
 #endif
 	info->library_version = __GIT_VERSION;
-	info->valid_extensions = "scummvm|svm|zip|zsvm";
+	info->valid_extensions = "scummvm|svm";
 	info->need_fullpath = true;
-	info->block_extract = true;
+	info->block_extract = false;
 }
 
 void retro_set_size(unsigned width, unsigned height) {
@@ -1137,8 +1067,6 @@ void retro_init(void) {
 
 	retro_set_options_display();
 
-	init_command_params();
-
 	setup_hw_rendering();
 
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, retro_input_desc);
@@ -1167,7 +1095,6 @@ void retro_init(void) {
 }
 
 void retro_deinit(void) {
-	libretroUnmountArchive();
 	LIBRETRO_G_SYSTEM->destroy();
 
 	if (audio_sample_buffer)
@@ -1202,7 +1129,7 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 }
 
 bool retro_has_content(void) {
-	return game_buf_ptr != nullptr;
+	return !game_path.empty();
 }
 
 bool retro_load_game(const struct retro_game_info *game) {
@@ -1211,10 +1138,13 @@ bool retro_load_game(const struct retro_game_info *game) {
 			retro_log_cb(RETRO_LOG_ERROR, "[scummvm] Failed to initialize ScummVM.\n");
 		return false;
 	}
+
+	// On reset, game->path points to game_path.
+	const Common::String contentPath = game ? game->path : nullptr;
+	game_path.clear();
+
 #ifdef LRHARD
 	if (!game) {
-		if (retro_log_cb)
-			retro_log_cb(RETRO_LOG_ERROR, "[scummvm] Content is required.\n");
 		retro_osd_notification("No game provided", RETRO_LOG_ERROR);
 		return false;
 	}
@@ -1222,119 +1152,87 @@ bool retro_load_game(const struct retro_game_info *game) {
 	// Frontends may load per-content overrides after retro_init().
 	update_variables();
 
+	cmd_params.clear();
+	cmd_params.push_back("scummvm");
 #ifdef LIBRETRO_DEBUG
-	char debug_buf[] = "--debuglevel=11";
-	parse_command_params(debug_buf);
+	cmd_params.push_back("--debuglevel=11");
 #endif
 
 	if (game) {
-#ifdef LRHARD
-		if (!game->path || !*game->path) {
+		if (contentPath.empty()) {
 			retro_osd_notification("No game path provided", RETRO_LOG_ERROR);
 			return false;
 		}
-#endif
-		game_buf_ptr = &game_buf;
-		memcpy(game_buf_ptr, game, sizeof(retro_game_info));
-		if (game->path) {
-			strncpy(game_buf_path, game->path, sizeof(game_buf_path) - 1);
-			game_buf_path[sizeof(game_buf_path) - 1] = '\0';
-		} else {
-			game_buf_path[0] = '\0';
-		}
-		game_buf.path = game_buf_path;
-		Common::String archive_path = game->path;
-		archive_path.toLowercase();
-		bool is_archive = archive_path.hasSuffix(".zip") || archive_path.hasSuffix(".zsvm");
-		libretroUnmountArchive();
-		if (is_archive && !libretroMountArchive(game->path)) {
-			retro_osd_notification("Unable to open game ZIP archive", RETRO_LOG_ERROR);
-			return false;
-		}
-		// Retrieve the game path.
-		Common::FSNode detect_target = Common::FSNode(Common::Path(is_archive ? LibRetroFilesystemNode(game->path).getPath() : Common::String(game->path)));
-		Common::FSNode parent_dir = detect_target.getParent();
-		char target_id[400] = {0};
-		char buffer[400] = {0};
-		int test_game_status = TEST_GAME_KO_NOT_FOUND;
 
-		Common::String content_path = game->path;
+		const Common::FSNode content(Common::Path::fromCommandLine(contentPath));
+		const bool isDirectory = content.isDirectory();
+		Common::FSNode gameDir = isDirectory ? content : content.getParent();
+		Common::String target;
 
-		// See if we are loading a hook file.
-		if (content_path.hasSuffix(".scummvm") || content_path.hasSuffix(".svm")) {
-			// Open the file.
-			RFILE *gamefile = filestream_open(game->path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
-			if (!gamefile) {
-				retro_log_cb(RETRO_LOG_ERROR, "[scummvm] Failed to load given game file '%s'.\n", game->path);
+		if (!isDirectory) {
+			if (!contentPath.hasSuffix(".scummvm") && !contentPath.hasSuffix(".svm")) {
+				retro_osd_notification("Expected a game directory or a ScummVM hook file", RETRO_LOG_ERROR);
 				return false;
 			}
 
-			// Load the file data.
-			if (filestream_gets(gamefile, target_id, sizeof(target_id)) == NULL &&
-			    (filestream_error(gamefile) || !filestream_eof(gamefile))) {
-				filestream_close(gamefile);
-				retro_log_cb(RETRO_LOG_ERROR, "[scummvm] Failed to load contents of game file '%s'.\n", game->path);
+			RFILE *gameFile = filestream_open(contentPath.c_str(), RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+			if (!gameFile) {
+				retro_osd_notification("Unable to open ScummVM hook file", RETRO_LOG_ERROR);
 				return false;
 			}
-			filestream_close(gamefile);
 
-			Common::String tmp = target_id;
-			tmp.trim();
-			strcpy(target_id, tmp.c_str());
-		}
-
-		if (target_id[0]) {
-			test_game_status = LIBRETRO_G_SYSTEM->testGame(target_id, false);
-		} else {
-			if (detect_target.isDirectory()) {
-				parent_dir = detect_target;
-			} else {
-				// If this node has no parent node, then it returns a duplicate of this node.
-				if (detect_target.getPath().equals(parent_dir.getPath())) {
-					retro_log_cb(RETRO_LOG_ERROR, "[scummvm] Autodetect not possible. No parent directory detected in '%s'.\n", game->path);
-					return false;
-				}
+			char firstLine[400] = {0};
+			const bool readFailed = !filestream_gets(gameFile, firstLine, sizeof(firstLine)) &&
+				(filestream_error(gameFile) || !filestream_eof(gameFile));
+			filestream_close(gameFile);
+			if (readFailed) {
+				retro_osd_notification("Unable to read ScummVM hook file", RETRO_LOG_ERROR);
+				return false;
 			}
 
-			test_game_status = LIBRETRO_G_SYSTEM->testGame(parent_dir.getPath().toString().c_str(), true);
-			// Also accept a game wrapped in a single containing directory.
-			for (uint depth = 0; is_archive && test_game_status == TEST_GAME_KO_NOT_FOUND && depth < 16; ++depth) {
-				Common::FSList dirs;
-				parent_dir.getChildren(dirs, Common::FSNode::kListDirectoriesOnly, false);
-				for (Common::FSList::iterator it = dirs.begin(); it != dirs.end();) {
-					if (it->getName() == "__MACOSX")
-						it = dirs.erase(it);
-					else
-						++it;
-				}
-				if (dirs.size() != 1)
-					break;
-				parent_dir = dirs.front();
-				test_game_status = LIBRETRO_G_SYSTEM->testGame(parent_dir.getPath().toString().c_str(), true);
-			}
-			if (is_archive && test_game_status == TEST_GAME_KO_NOT_FOUND) {
-				retro_osd_notification("Game not found in ZIP archive", RETRO_LOG_ERROR);
-				libretroUnmountArchive();
+			target = firstLine;
+			target.trim();
+			if (target.empty() && !gameDir.isDirectory()) {
+				retro_osd_notification("ScummVM hook has no game directory", RETRO_LOG_ERROR);
 				return false;
 			}
 		}
 
-		// Preliminary game scan results
-		switch (test_game_status) {
+		switch (LIBRETRO_G_SYSTEM->testGame(target, gameDir, isDirectory)) {
 		case TEST_GAME_OK_ID_FOUND:
-			snprintf(buffer, sizeof(buffer), "-p \"%s\" %s", parent_dir.getPath().toString().c_str(), target_id);
-			retro_log_cb(RETRO_LOG_DEBUG, "[scummvm] launch via target id and game dir\n");
+			cmd_params.push_back("--path=" + gameDir.getPath().toString(Common::Path::kNativeSeparator));
+			cmd_params.push_back(target);
+			if (retro_log_cb)
+				retro_log_cb(RETRO_LOG_DEBUG, "[scummvm] launch via target id and game dir\n");
 			break;
 		case TEST_GAME_OK_TARGET_FOUND:
-			snprintf(buffer, sizeof(buffer), "%s", target_id);
-			retro_log_cb(RETRO_LOG_DEBUG, "[scummvm] launch via target id and scummvm.ini\n");
+			cmd_params.push_back(target);
+			if (retro_log_cb)
+				retro_log_cb(RETRO_LOG_DEBUG, "[scummvm] launch via target id and scummvm.ini\n");
 			break;
 		case TEST_GAME_OK_ID_AUTODETECTED:
-			snprintf(buffer, sizeof(buffer), "-p \"%s\" --auto-detect", parent_dir.getPath().toString().c_str());
-			retro_log_cb(RETRO_LOG_DEBUG, "[scummvm] launch via autodetect\n");
+			if (isDirectory) {
+				const Common::String saveRoot = retro_get_save_dir();
+				if (saveRoot.empty()) {
+					retro_osd_notification("Frontend save directory unavailable", RETRO_LOG_ERROR);
+					return false;
+				}
+
+				const Common::FSNode saveDir = Common::FSNode(Common::Path::fromCommandLine(saveRoot)).getChild("scummvm");
+				if (!saveDir.isDirectory() && !saveDir.createDirectory()) {
+					retro_osd_notification("Unable to create ScummVM save directory", RETRO_LOG_ERROR);
+					return false;
+				}
+				cmd_params.push_back("--savepath=" + saveDir.getPath().toString(Common::Path::kNativeSeparator));
+			}
+			cmd_params.push_back("--path=" + gameDir.getPath().toString(Common::Path::kNativeSeparator));
+			cmd_params.push_back("--auto-detect");
+			if (retro_log_cb)
+				retro_log_cb(RETRO_LOG_DEBUG, "[scummvm] launch via autodetect\n");
 			break;
 		case TEST_GAME_KO_MULTIPLE_RESULTS:
-			retro_log_cb(RETRO_LOG_WARN, "[scummvm] Multiple targets found for '%s' in scummvm.ini\n", target_id);
+			if (retro_log_cb)
+				retro_log_cb(RETRO_LOG_WARN, "[scummvm] Multiple targets found for '%s' in scummvm.ini\n", target.c_str());
 			retro_osd_notification("Multiple targets found", RETRO_LOG_WARN);
 #ifdef LRHARD
 			return false;
@@ -1343,20 +1241,20 @@ bool retro_load_game(const struct retro_game_info *game) {
 #endif
 		case TEST_GAME_KO_NOT_FOUND:
 		default:
-			retro_log_cb(RETRO_LOG_WARN, "[scummvm] Game not found. Check path and content of '%s'\n", game->path);
+			if (retro_log_cb)
+				retro_log_cb(RETRO_LOG_WARN, "[scummvm] Game not found. Check path and content of '%s'\n", contentPath.c_str());
 			retro_osd_notification("Game not found", RETRO_LOG_ERROR);
-#ifdef LRHARD
-			return false;
+#ifndef LRHARD
+			if (!isDirectory)
+				break;
 #endif
+			return false;
 		}
-
-		parse_command_params(buffer);
-	} else {
-		game_buf_ptr = NULL;
 	}
 
+	game_path = contentPath;
 	if (!retro_init_emu_thread()) {
-		libretroUnmountArchive();
+		game_path.clear();
 		if (retro_log_cb)
 			retro_log_cb(RETRO_LOG_ERROR, "[scummvm] Failed to initialize emulation thread!\n");
 		return false;
@@ -1483,7 +1381,7 @@ void retro_run(void) {
 
 void retro_unload_game(void) {
 	close_emu_thread();
-	libretroUnmountArchive();
+	game_path.clear();
 #ifdef LRHARD
 	retro_update_language_options(true);
 	display_aspect_ratio = 0;
@@ -1501,9 +1399,10 @@ void retro_reset(void) {
 	hw_geometry_barrier = false;
 #endif
 #endif
-	init_command_params();
 	refresh_authorized_locations();
-	if (!retro_load_game(game_buf_ptr) && retro_log_cb)
+	struct retro_game_info game = {};
+	game.path = game_path.c_str();
+	if (!retro_load_game(retro_has_content() ? &game : nullptr) && retro_log_cb)
 		retro_log_cb(RETRO_LOG_ERROR, "[scummvm] Failed to reinitialize emulation thread on reset.\n");
 	LIBRETRO_G_SYSTEM->resetQuit();
 }

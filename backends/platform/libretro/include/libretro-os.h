@@ -27,6 +27,10 @@
 #include "backends/modular-backend.h"
 #include "graphics/managed_surface.h"
 
+namespace Common {
+class FSNode;
+}
+
 #define BASE_CURSOR_SPEED 4
 #define CURSOR_STATUS_DOING_JOYSTICK  (1 << 0)
 #define CURSOR_STATUS_DOING_MOUSE     (1 << 1)
@@ -119,7 +123,7 @@ public:
 	void logMessage(LogMessageType::Type type, const char *message) override;
 	bool hasFeature(Feature f) override;
 	bool openUrl(const Common::String &url) override;
-	int testGame(const char *filedata, bool autodetect);
+	int testGame(const Common::String &target, Common::FSNode &directory, bool searchContainingDirectories);
 	void addSysArchivesToSearchSet(Common::SearchSet &s, int priority = 0) override;
 	const char *const *buildHelpDialogData() override;
 	Common::String getSaveDir(void);

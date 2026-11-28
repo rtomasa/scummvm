@@ -31,6 +31,13 @@ Extract `scummvm.zip` and select relevant paths in ScummVM GUI (or modify `scumm
 
 Note that both datafiles and themes included in `scummvm.zip` need to be consistent with ScummVM version in use, hence need to be generally rebuilt and replaced for each new version.
 
+RePlay images can install the build's `scummvm/theme` and `scummvm/extra`
+directories once under the frontend's system directory. This covers the
+versioned theme, engine-data, font, shader and SoundFont resources shared by
+games. `LRHARD` already embeds its default GUI theme. Game containers can
+include static, redistributable data specific to that game. Save files and
+files that depend on a user's settings or session are created at runtime.
+
 ## Native frontend integration (`LRHARD=1`)
 
 `LRHARD` builds keep ScummVM's native Save, Load and game-specific Options
@@ -174,11 +181,11 @@ does not ensure that a binary linked against a newer host libc can load there.
 
 ## Libretro playlists for ScummVM core
 
-Playlists used in Libretro frontends (e.g. Retroarch) are plain text lists used to directly launch a game with a specific core from the user interface. Those lists are structured to pass to the core the path of a specific content file to be loaded (e.g. a ROM zip fiile). Detailed info can be found in [Libretro documentation](https://docs.libretro.com/guides/roms-playlists-thumbnails/).
+Playlists used in Libretro frontends (e.g. RetroArch) are plain text lists used to directly launch a game with a specific core from the user interface. See the [Libretro documentation](https://docs.libretro.com/guides/roms-playlists-thumbnails/).
 
 > WARNING: ScummVM core playlist generation with Retroarch Scanner is **NOT recommended** as it is based on a third party database instead of ScummVM game detection system, hence it is not guaranteed to work properly.
 
-ScummVM core can accept as content the playlist-provided path to any of the files inside a valid game folder, the ScummVM internal detection system will try to autodetect the game from the content file parent folder and run the game with default ScummVM options.
+The core accepts the path of a game directory or a hook file as content.
 
 The core also supports dedicated per game **hook** plain text files with `.scummvm` or `.svm` extension, which behave identically and can be used as target paths in the playlist. An empty file or a whitespace-only first line triggers game detection in the hook file's parent folder. Otherwise, the first line specifies one of the following ScummVM identifiers:
 
@@ -188,27 +195,17 @@ The core also supports dedicated per game **hook** plain text files with `.scumm
 
 Game IDs can be specified on their own (for example `monkey`) or qualified with an engine ID (`scumm:monkey`) to resolve ambiguity. A matching target in `scummvm.ini` takes precedence over a game ID.
 
-### Loading ZIP games
+### Loading game directories
 
-The core accepts `.zip` and `.zsvm` files; both must contain a ZIP archive.
-The archive is passed intact to the core and exposed as a read-only game
-folder, without extracting files to disk. Detection uses the contents, not
-the archive filename. Place one game's data at the archive root or inside a
-single containing folder (up to 16 nested containing folders are supported).
-Preserve the game's subdirectory structure. Archives with several separate
-game folders are not searched recursively.
+Pass the directory path in `retro_game_info.path` to `retro_load_game()`.
+The core reports `need_fullpath=true` and `block_extract=false`. For a RePlay
+game container, the frontend mounts the content and passes the resulting
+directory. The frontend also provides persistence for writes to that directory.
 
-The archive uses the same libretro VFS access as other content. ScummVM's
-ZIP reader decompresses accessed members into memory to support seeking.
-The backend retains recently accessed files within a 128 MiB cache, plus
-one file larger than that budget, to avoid decompressing resources each
-time an engine reopens them. These retained buffers are shared with open
-streams and released when the archive is unmounted and its nodes are freed.
-Large game data files can therefore require substantial RAM. Games that
-bypass ScummVM's filesystem or need writable game data may require an
-unpacked folder. Encrypted or unsupported ZIP variants are not supported.
-Saves continue to use the configured save directory. Engine compatibility
-must be verified with actual games.
+Place one game's data at the root or inside a single containing folder, up to
+16 nested levels. Preserve the game's subdirectory structure. The core creates
+a `scummvm` subdirectory in the frontend's save directory for directory
+launches. Hook files keep using the normal ScummVM save settings.
 
 ### Creating ScummVM core playlist
 The recommended way to generate a ScummVM core playlist is from within the ScummVM Launcher (i.e. the interal core GUI) with the Playlist Generator tool. Both needed hook files and the playlist are created automatically, based on ScummVM Launcher games list.
