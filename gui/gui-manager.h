@@ -88,6 +88,19 @@ class GuiManager : public Common::Singleton<GuiManager>, public CommandSender {
 	GuiManager();
 	~GuiManager() override;
 public:
+	// Keep the GUI active while a sequence of modal dialogs runs.
+	class DialogSession {
+	public:
+		explicit DialogSession(GuiManager &manager);
+		~DialogSession();
+
+		DialogSession(const DialogSession &) = delete;
+		DialogSession &operator=(const DialogSession &) = delete;
+
+	private:
+		GuiManager &_manager;
+		const bool _ownsState;
+	};
 
 	// Main entry for the GUI: this will start an event loop that keeps running
 	// until no dialogs are active anymore.

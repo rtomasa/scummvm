@@ -158,9 +158,11 @@ bool VirtualKeyboardGUI::fontIsSuitable(const Graphics::Font *font, const Rect &
 	        font->getFontHeight() < rect.height());
 }
 
-void VirtualKeyboardGUI::checkScreenChanged() {
-	if (_lastScreenChanged != _system->getScreenChangeID())
-		screenChanged();
+bool VirtualKeyboardGUI::checkScreenChanged() {
+	if (_lastScreenChanged != _system->getScreenChangeID() ||
+		_screenW != _system->getOverlayWidth() || _screenH != _system->getOverlayHeight())
+		return screenChanged();
+	return true;
 }
 
 void VirtualKeyboardGUI::initSize(int16 w, int16 h) {
@@ -169,15 +171,23 @@ void VirtualKeyboardGUI::initSize(int16 w, int16 h) {
 }
 
 void VirtualKeyboardGUI::run() {
+	const bool ownsOverlay = !g_gui.isActive();
+	if (ownsOverlay) {
+		_system->showOverlay();
+		_system->clearOverlay();
+	}
+	// Showing the overlay can change its size. Check again before taking the backup.
+	if (!checkScreenChanged()) {
+		if (ownsOverlay)
+			_system->hideOverlay();
+		return;
+	}
+
 	if (_firstRun) {
 		_firstRun = false;
 		moveToDefaultPosition();
 	}
 
-	if (!g_gui.isActive()) {
-		_system->showOverlay();
-		_system->clearOverlay();
-	}
 	_overlayBackup.create(_screenW, _screenH, _system->getOverlayFormat());
 	_system->grabOverlay(_overlayBackup);
 
@@ -190,7 +200,8 @@ void VirtualKeyboardGUI::run() {
 	removeCursor();
 
 	_system->copyRectToOverlay(_overlayBackup.getPixels(), _overlayBackup.pitch, 0, 0, _overlayBackup.w, _overlayBackup.h);
-	if (!g_gui.isActive()) _system->hideOverlay();
+	if (ownsOverlay)
+		_system->hideOverlay();
 
 	_overlayBackup.free();
 	_dispSurface.free();
@@ -268,7 +279,7 @@ void VirtualKeyboardGUI::move(int16 x, int16 y) {
 	}
 }
 
-void VirtualKeyboardGUI::screenChanged() {
+bool VirtualKeyboardGUI::screenChanged() {
 	g_gui.checkScreenChange();
 
 	_lastScreenChanged = _system->getScreenChangeID();
@@ -279,15 +290,18 @@ void VirtualKeyboardGUI::screenChanged() {
 		_screenW = newScreenW;
 		_screenH = newScreenH;
 
-		_overlayBackup.create(_screenW, _screenH, _system->getOverlayFormat());
-		_system->grabOverlay(_overlayBackup);
+		if (_displaying) {
+			_overlayBackup.create(_screenW, _screenH, _system->getOverlayFormat());
+			_system->grabOverlay(_overlayBackup);
+		}
 
 		if (!_kbd->checkModeResolutions()) {
 			_displaying = false;
-			return;
+			return false;
 		}
 		moveToDefaultPosition();
 	}
+	return true;
 }
 
 

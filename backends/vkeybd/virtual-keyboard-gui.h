@@ -82,9 +82,9 @@ public:
 
 	/**
 	 * Checks for a screen change in the backend and re-inits the virtual
-	 * keyboard if it has.
+	 * keyboard if needed. Returns false if reinitialization fails.
 	 */
-	void checkScreenChanged();
+	bool checkScreenChanged();
 
 	/**
 	 * Sets the GUI's internal screen size variables
@@ -123,7 +123,7 @@ private:
 	void setupDisplayArea(Rect &r, uint32 forecolor);
 	void move(int16 x, int16 y);
 	void moveToDefaultPosition();
-	void screenChanged();
+	bool screenChanged();
 	void mainLoop();
 	void extendDirtyRect(const Rect &r);
 	void resetDirtyRect();

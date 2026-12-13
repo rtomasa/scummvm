@@ -601,34 +601,47 @@ void GuiManager::addToTrash(GuiObject* object, Dialog *parent) {
 	_guiObjectTrash.push_back(t);
 }
 
-void GuiManager::runLoop() {
-	Dialog * const activeDialog = getTopDialog();
-	bool didSaveState = false;
-
-	if (activeDialog == nullptr)
-		return;
-
+GuiManager::DialogSession::DialogSession(GuiManager &manager)
+	: _manager(manager), _ownsState(!manager._stateIsSaved) {
 #ifdef ENABLE_EVENTRECORDER
 	// Suspend recording while GUI is shown
 	g_eventRec.acquireRecording();
 #endif
 
-	if (!_stateIsSaved) {
+	if (_ownsState) {
 		if (g_engine)
 			g_engine->suspendHotspots();
-		saveState();
-		_theme->enable();
-		didSaveState = true;
+		_manager.saveState();
+		_manager._theme->enable();
 
-		_useStdCursor = !_theme->ownCursor();
-		if (_useStdCursor)
-			setupCursor();
+		_manager._useStdCursor = !_manager._theme->ownCursor();
+		if (_manager._useStdCursor)
+			_manager.setupCursor();
 
-//		_theme->refresh();
-
-		_redrawStatus = kRedrawFull;
-		redraw();
+		_manager._redrawStatus = kRedrawFull;
 	}
+}
+
+GuiManager::DialogSession::~DialogSession() {
+	if (_ownsState) {
+		_manager._theme->disable();
+		_manager.restoreState();
+		_manager._useStdCursor = false;
+	}
+
+#ifdef ENABLE_EVENTRECORDER
+	g_eventRec.releaseRecording();
+#endif
+}
+
+void GuiManager::runLoop() {
+	Dialog * const activeDialog = getTopDialog();
+	if (activeDialog == nullptr)
+		return;
+
+	DialogSession session(*this);
+	if (_redrawStatus == kRedrawFull)
+		redraw();
 
 	Common::EventManager *eventMan = _system->getEventManager();
 	const uint32 targetFrameDuration = 1000 / 60;
@@ -754,17 +767,6 @@ void GuiManager::runLoop() {
 		activeDialog->close();
 		emptyTrash(activeDialog);
 	}
-
-	if (didSaveState) {
-		_theme->disable();
-		restoreState();
-		_useStdCursor = false;
-	}
-
-#ifdef ENABLE_EVENTRECORDER
-	// Resume recording once GUI is shown
-	g_eventRec.releaseRecording();
-#endif
 }
 
 void GuiManager::exitLoop() {

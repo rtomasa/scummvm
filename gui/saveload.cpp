@@ -23,6 +23,9 @@
 #include "common/system.h"
 #include "common/translation.h"
 
+#if defined(__LIBRETRO__) && defined(LRHARD)
+#include "gui/gui-manager.h"
+#endif
 #include "gui/saveload.h"
 #include "gui/saveload-dialog.h"
 
@@ -91,6 +94,10 @@ int SaveLoadChooser::runModalWithCurrentTarget() {
 }
 
 int SaveLoadChooser::runModalWithMetaEngineAndTarget(const MetaEngine *engine, const Common::String &target) {
+#if defined(__LIBRETRO__) && defined(LRHARD)
+	// Select and reflow the chooser at the GUI resolution, even when switching layouts.
+	GuiManager::DialogSession session(g_gui);
+#endif
 	selectChooser(engine);
 	if (!_impl)
 		return -1;

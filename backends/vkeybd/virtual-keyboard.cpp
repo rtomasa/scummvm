@@ -245,9 +245,9 @@ void VirtualKeyboard::show() {
 	if (!_loaded) {
 		debug(1, "VirtualKeyboard::show() - Virtual keyboard not loaded");
 		return;
-	} else {
-		_kbdGUI->checkScreenChanged();
 	}
+	if (!_kbdGUI->checkScreenChanged())
+		return;
 
 	switchMode(_initialMode);
 
